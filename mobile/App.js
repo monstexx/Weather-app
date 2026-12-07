@@ -54,6 +54,13 @@ function formatLocalHour(iso) {
   return `${d.getHours().toString().padStart(2, '0')}:00`;
 }
 
+function formatExactTime(dateObj) {
+  const d = dateObj || new Date();
+  const hh = d.getHours().toString().padStart(2, '0');
+  const mm = d.getMinutes().toString().padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 function TempChart24h({ hourly, unit }) {
   if (!hourly || hourly.length < 2) return null;
 
@@ -324,7 +331,20 @@ export default function App() {
   }, [selectedPeak, loadForecast]);
 
   const pred = data?.predictions?.[horizon] || data?.prediction_6h;
-  const current = data?.hourly_24h?.[0];
+  const rawCurrent = data?.hourly_24h?.[0];
+  const nextHour = data?.hourly_24h?.[1];
+  const minuteFrac = new Date().getMinutes() / 60;
+  const current = rawCurrent
+    ? {
+        ...rawCurrent,
+        temp_c: nextHour
+          ? rawCurrent.temp_c + (nextHour.temp_c - rawCurrent.temp_c) * minuteFrac
+          : rawCurrent.temp_c,
+        wind_chill_c: nextHour && rawCurrent.wind_chill_c != null && nextHour.wind_chill_c != null
+          ? rawCurrent.wind_chill_c + (nextHour.wind_chill_c - rawCurrent.wind_chill_c) * minuteFrac
+          : rawCurrent.wind_chill_c,
+      }
+    : null;
   const alerts = data?.alerts || [];
   const summitElev = data?.elevation_m ?? selectedPeak.elevation ?? 0;
   const freezingBelowSummit = current?.freezing_level_m > 0 && current.freezing_level_m <= summitElev;
@@ -465,7 +485,7 @@ export default function App() {
                 ⛰ {data?.city || selectedPeak.name} • {summitElev} m n.p.m.
               </Text>
               <Text style={styles.cardLabel}>
-                NA SZCZYCIE TERAZ ({formatLocalHour(current.time_utc)}) • {summitElev} M N.P.M.
+                NA SZCZYCIE TERAZ ({formatExactTime()}) • {summitElev} M N.P.M.
               </Text>
               <View style={styles.currentHeroRow}>
                 <View>
