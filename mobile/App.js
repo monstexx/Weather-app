@@ -11,6 +11,8 @@ import {
   StyleSheet,
   StatusBar,
   Platform,
+  Image,
+  Linking,
 } from 'react-native';
 import * as Location from 'expo-location';
 import * as Notifications from 'expo-notifications';
@@ -59,6 +61,62 @@ function formatExactTime(dateObj) {
   const hh = d.getHours().toString().padStart(2, '0');
   const mm = d.getMinutes().toString().padStart(2, '0');
   return `${hh}:${mm}`;
+}
+
+function SummitTopoMap({ lat, lon, name, elevation }) {
+  if (lat == null || lon == null) return null;
+
+  const zoom = 12;
+  const n = Math.pow(2, zoom);
+  const xFloat = ((lon + 180) / 360) * n;
+  const latRad = (lat * Math.PI) / 180;
+  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+
+  const xTile = Math.floor(xFloat);
+  const yTile = Math.floor(yFloat);
+  const xFrac = xFloat - xTile;
+  const yFrac = yFloat - yTile;
+
+  const pinLeftPct = ((1 + xFrac) / 3) * 100;
+  const pinTopPct = yFrac * 100;
+  const tiles = [xTile - 1, xTile, xTile + 1];
+
+  const openFullMap = () => {
+    Linking.openURL(`https://opentopomap.org/#map=13/${lat.toFixed(4)}/${lon.toFixed(4)}`);
+  };
+
+  return (
+    <TouchableOpacity activeOpacity={0.85} onPress={openFullMap} style={styles.mapCard}>
+      <View style={styles.mapFrame}>
+        <View style={styles.mapTileRow}>
+          {tiles.map((tx) => (
+            <Image
+              key={tx}
+              source={{ uri: `https://a.tile.opentopomap.org/${zoom}/${tx}/${yTile}.png` }}
+              style={styles.mapTile}
+              resizeMode="cover"
+            />
+          ))}
+        </View>
+        <View
+          style={[
+            styles.mapPinWrap,
+            { left: `${pinLeftPct}%`, top: `${pinTopPct}%` },
+          ]}
+        >
+          <View style={styles.mapPinDot} />
+        </View>
+        <View style={styles.mapBadge}>
+          <Text style={styles.mapBadgeText}>
+            {name} • {elevation} m
+          </Text>
+        </View>
+        <View style={styles.mapAttrib}>
+          <Text style={styles.mapAttribText}>© OpenTopoMap • Kliknij, aby powiększyć</Text>
+        </View>
+      </View>
+    </TouchableOpacity>
+  );
 }
 
 function TempChart24h({ hourly, unit }) {
@@ -515,6 +573,14 @@ export default function App() {
               </View>
             </View>
 
+            {/* MAPA TOPOGRAFICZNA SZCZYTU */}
+            <SummitTopoMap
+              lat={selectedPeak.lat}
+              lon={selectedPeak.lon}
+              name={data?.city || selectedPeak.name}
+              elevation={summitElev}
+            />
+
             {/* PRZEŁĄCZNIK HORYZONTU */}
             <View style={styles.horizonRow}>
               {HORIZONS.map((h) => {
@@ -702,6 +768,16 @@ const styles = StyleSheet.create({
   hourMeta: { color: '#64748b', fontSize: 10, marginTop: 2 },
   hourRain: { color: '#38bdf8', fontSize: 11, marginTop: 4 },
   disclaimer: { color: '#64748b', fontSize: 11, textAlign: 'center', marginTop: 6, lineHeight: 16 },
+  mapCard: { marginBottom: 14, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#334155' },
+  mapFrame: { width: '100%', aspectRatio: 2.6, backgroundColor: '#1e293b', position: 'relative' },
+  mapTileRow: { flexDirection: 'row', width: '100%', height: '100%' },
+  mapTile: { flex: 1, height: '100%' },
+  mapPinWrap: { position: 'absolute', marginLeft: -8, marginTop: -8 },
+  mapPinDot: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#ef4444', borderWidth: 3, borderColor: '#ffffff' },
+  mapBadge: { position: 'absolute', top: 8, left: 8, backgroundColor: 'rgba(15, 23, 42, 0.82)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
+  mapBadgeText: { color: '#f8fafc', fontSize: 11, fontWeight: '700' },
+  mapAttrib: { position: 'absolute', bottom: 6, right: 8, backgroundColor: 'rgba(15, 23, 42, 0.72)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  mapAttribText: { color: '#cbd5e1', fontSize: 9 },
   errorBox: { backgroundColor: '#7f1d1d', borderRadius: 12, padding: 12, marginBottom: 14 },
   errorText: { color: '#fecaca', fontSize: 13 },
 });
