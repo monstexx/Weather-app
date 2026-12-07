@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   SafeAreaView,
   ScrollView,
@@ -13,13 +13,23 @@ import {
   Platform,
 } from 'react-native';
 import * as Location from 'expo-location';
+import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Path, Polygon, Line, Circle, Text as SvgText } from 'react-native-svg';
 
-const API_BASE = 'http://192.168.0.29:8000';
+const API_BASE = 'https://weather-app-nf81.onrender.com';
 const GEOCODING_URL = 'https://geocoding-api.open-meteo.com/v1/search';
 const FAVS_STORAGE_KEY = '@weather_ml_favorites_v1';
 const UNIT_STORAGE_KEY = '@weather_ml_unit_v1';
+
+// Pozwala wyświetlać powiadomienia nawet gdy aplikacja jest otwarta
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
 
 const DEFAULT_CITIES = [
   { name: 'East Stroudsburg', lat: 40.9995, lon: -75.1813 },
@@ -116,13 +126,7 @@ function TempChart24h({ hourly, unit }) {
               stroke="#0284c7"
               strokeWidth="1.5"
             />
-            <SvgText
-              x={getX(idx)}
-              y={H - 6}
-              fill="#94a3b8"
-              fontSize="10"
-              textAnchor="middle"
-            >
+            <SvgText x={getX(idx)} y={H - 6} fill="#94a3b8" fontSize="10" textAnchor="middle">
               {formatLocalHour(hourly[idx].time_utc)}
             </SvgText>
           </React.Fragment>
@@ -149,8 +153,25 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [retraining, setRetraining] = useState(false);
   const [error, setError] = useState(null);
+  const notifiedIdsRef = useRef(new Set());
 
-  // Wczytaj zapisane ulubione i jednostkę z pamięci telefonu przy starcie
+  // Uprawnienia powiadomień + kanał Android
+  useEffect(() => {
+    (async () => {
+      try {
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('weather-alerts', {
+            name: 'Alerty pogodowe',
+            importance: Notifications.AndroidImportance.HIGH,
+            vibrationPattern: [0, 250, 250, 250],
+          });
+        }
+        await Notifications.requestPermissionsAsync();
+      } catch {}
+    })();
+  }, []);
+
+  // Wczytaj zapisane ulubione i jednostkę
   useEffect(() => {
     (async () => {
       try {
@@ -168,11 +189,22 @@ export default function App() {
         if (savedUnit === 'C' || savedUnit === 'F') {
           setUnit(savedUnit);
         }
-      } catch {
-        // Zostaw wartości domyślne
-      }
+      } catch {}
     })();
   }, []);
+
+  const triggerSystemAlert = async (alert, cityName) => {
+    try {
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `Alert pogodowy (${cityName}): ${alert.title}`,
+          body: `${alert.message} (ok. ${formatLocalHour(alert.peak_time_utc)})`,
+          sound: true,
+        },
+        trigger: null, // natychmiast
+      });
+    } catch {}
+  };
 
   const handleSetUnit = async (newUnit) => {
     setUnit(newUnit);
@@ -186,7 +218,7 @@ export default function App() {
   const toggleFavorite = async () => {
     let updated;
     if (isFavorite) {
-      if (favorites.length <= 1) return; // Zostaw przynajmniej 1 miasto
+      if (favorites.length <= 1) return;
       updated = favorites.filter((c) => c.name !== selectedCity.name);
     } else {
       updated = [selectedCity, ...favorites];
@@ -212,8 +244,18 @@ export default function App() {
       if (!res.ok) throw new Error(`Błąd serwera: ${res.status}`);
       const json = await res.json();
       setData(json);
+
+      // Wyślij powiadomienie systemowe dla każdego nowego alertu
+      if (Array.isArray(json.alerts)) {
+        for (const alert of json.alerts) {
+          if (!notifiedIdsRef.current.has(alert.id)) {
+            notifiedIdsRef.current.add(alert.id);
+            triggerSystemAlert(alert, city.name);
+          }
+        }
+      }
     } catch {
-      setError(`Brak połączenia z backendem (${API_BASE}). Sprawdź Wi-Fi i firewall.`);
+      setError(`Brak połączenia z backendem (${API_BASE}).`);
     } finally {
       setLoading(false);
     }
@@ -280,12 +322,12 @@ export default function App() {
   const handleRetrain = async () => {
     setRetraining(true);
     try {
-      const url = `${API_BASE}/api/retrain?lat=${selectedCity.lat}&lon=${selectedCity.lon}&years_back=2`;
+      const url = `${API_BASE}/api/retrain?lat=${selectedCity.lat}&lon=${selectedCity.lon}&years_back=1`;
       const res = await fetch(url, { method: 'POST' });
       if (!res.ok) throw new Error('Błąd treningu');
       await loadForecast(selectedCity);
     } catch {
-      setError('Nie udało się przetrenować modeli dla tej lokalizacji.');
+      setError('Nie udało się uruchomić treningu dla tej lokalizacji.');
     } finally {
       setRetraining(false);
     }
@@ -297,6 +339,7 @@ export default function App() {
 
   const pred = data?.predictions?.[horizon] || data?.prediction_6h;
   const current = data?.hourly_24h?.[0];
+  const alerts = data?.alerts || [];
 
   const formatLocalDateHour = (iso) => {
     if (!iso) return '--';
@@ -330,9 +373,7 @@ export default function App() {
                 onPress={() => handleSetUnit(u)}
                 style={[styles.unitBtn, unit === u && styles.unitBtnActive]}
               >
-                <Text style={[styles.unitText, unit === u && styles.unitTextActive]}>
-                  °{u}
-                </Text>
+                <Text style={[styles.unitText, unit === u && styles.unitTextActive]}>°{u}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -347,11 +388,7 @@ export default function App() {
             onChangeText={handleSearch}
             autoCorrect={false}
           />
-          <TouchableOpacity
-            style={styles.gpsBtn}
-            onPress={handleUseGps}
-            disabled={gpsLoading}
-          >
+          <TouchableOpacity style={styles.gpsBtn} onPress={handleUseGps} disabled={gpsLoading}>
             <Text style={styles.gpsBtnText}>{gpsLoading ? '...' : 'GPS'}</Text>
           </TouchableOpacity>
         </View>
@@ -374,7 +411,6 @@ export default function App() {
           </View>
         )}
 
-        {/* Zapisane ulubione lokalizacje */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.cityRow}>
           {favorites.map((c) => {
             const active = c.name === selectedCity.name;
@@ -384,15 +420,12 @@ export default function App() {
                 onPress={() => setSelectedCity(c)}
                 style={[styles.cityChip, active && styles.cityChipActive]}
               >
-                <Text style={[styles.cityText, active && styles.cityTextActive]}>
-                  {c.name}
-                </Text>
+                <Text style={[styles.cityText, active && styles.cityTextActive]}>{c.name}</Text>
               </TouchableOpacity>
             );
           })}
         </ScrollView>
 
-        {/* Pasek aktywnej lokalizacji + przycisk zapisania w ulubionych */}
         <View style={styles.locMetaRow}>
           <View style={{ flex: 1 }}>
             <Text style={styles.activeLocation}>
@@ -400,7 +433,7 @@ export default function App() {
             </Text>
             {data?.model_location_key && (
               <Text style={styles.cacheInfo}>
-                Model ML: siatka {data.model_location_key} ({data.model_cached ? 'z cache' : 'świeżo wytrenowany'})
+                Model ML: siatka {data.model_location_key} ({data.model_cached ? 'aktywny z cache' : 'trenuje się w tle'})
               </Text>
             )}
           </View>
@@ -413,6 +446,26 @@ export default function App() {
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* BANER ALERTÓW POGODOWYCH */}
+        {alerts.length > 0 && (
+          <View style={styles.alertsContainer}>
+            {alerts.map((a) => (
+              <View
+                key={a.id}
+                style={[
+                  styles.alertCard,
+                  a.severity === 'high' ? styles.alertHigh : styles.alertMedium,
+                ]}
+              >
+                <Text style={styles.alertTitle}>
+                  ⚠ {a.title} • ok. {formatLocalHour(a.peak_time_utc)}
+                </Text>
+                <Text style={styles.alertMsg}>{a.message}</Text>
+              </View>
+            ))}
+          </View>
+        )}
 
         {error && (
           <View style={styles.errorBox}>
@@ -570,16 +623,28 @@ export default function App() {
               </ScrollView>
             </View>
 
-            <TouchableOpacity
-              style={styles.retrainBtn}
-              onPress={handleRetrain}
-              disabled={retraining}
-            >
+            <TouchableOpacity style={styles.retrainBtn} onPress={handleRetrain} disabled={retraining}>
               <Text style={styles.retrainText}>
                 {retraining
-                  ? 'Trenowanie modeli +6h/+24h/+48h na ERA5...'
+                  ? 'Uruchamianie treningu w tle...'
                   : `Odśwież trening ML (ERA5) dla: ${selectedCity.name}`}
               </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.testAlertBtn}
+              onPress={() =>
+                triggerSystemAlert(
+                  {
+                    title: 'Test alertu (Silny wiatr / Burza)',
+                    message: 'Powiadomienia o zagrożeniach pogodowych działają poprawnie.',
+                    peak_time_utc: new Date().toISOString(),
+                  },
+                  selectedCity.name
+                )
+              }
+            >
+              <Text style={styles.testAlertText}>Testuj powiadomienie alertu</Text>
             </TouchableOpacity>
           </>
         ) : null}
@@ -630,26 +695,19 @@ const styles = StyleSheet.create({
   cityChipActive: { backgroundColor: '#38bdf8' },
   cityText: { color: '#cbd5e1', fontWeight: '600' },
   cityTextActive: { color: '#0f172a' },
-  locMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-    gap: 8,
-  },
+  locMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 8 },
   activeLocation: { color: '#e2e8f0', fontSize: 13, fontWeight: '600' },
   cacheInfo: { color: '#64748b', fontSize: 11, marginTop: 2 },
-  favBtn: {
-    backgroundColor: '#1e293b',
-    borderWidth: 1,
-    borderColor: '#334155',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
+  favBtn: { backgroundColor: '#1e293b', borderWidth: 1, borderColor: '#334155', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 10 },
   favBtnSaved: { backgroundColor: '#422006', borderColor: '#f59e0b' },
   favBtnText: { color: '#cbd5e1', fontSize: 12, fontWeight: '700' },
   favBtnTextSaved: { color: '#fcd34d' },
+  alertsContainer: { gap: 8, marginBottom: 12 },
+  alertCard: { borderRadius: 12, padding: 12, borderLeftWidth: 4 },
+  alertHigh: { backgroundColor: '#450a0a', borderLeftColor: '#ef4444' },
+  alertMedium: { backgroundColor: '#451a03', borderLeftColor: '#f59e0b' },
+  alertTitle: { color: '#fef2f2', fontSize: 14, fontWeight: '700', marginBottom: 3 },
+  alertMsg: { color: '#fde68a', fontSize: 12 },
   horizonRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   horizonTab: { flex: 1, backgroundColor: '#1e293b', paddingVertical: 10, borderRadius: 12, alignItems: 'center' },
   horizonTabActive: { backgroundColor: '#38bdf8' },
@@ -698,8 +756,17 @@ const styles = StyleSheet.create({
   hourTemp: { color: '#f8fafc', fontSize: 18, fontWeight: '700' },
   hourMeta: { color: '#64748b', fontSize: 10, marginTop: 2 },
   hourRain: { color: '#38bdf8', fontSize: 11, marginTop: 4 },
-  retrainBtn: { backgroundColor: '#0284c7', borderRadius: 14, padding: 15, alignItems: 'center' },
+  retrainBtn: { backgroundColor: '#0284c7', borderRadius: 14, padding: 15, alignItems: 'center', marginBottom: 10 },
   retrainText: { color: '#ffffff', fontWeight: '700', fontSize: 14 },
+  testAlertBtn: {
+    backgroundColor: '#1e293b',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 14,
+    padding: 13,
+    alignItems: 'center',
+  },
+  testAlertText: { color: '#fcd34d', fontWeight: '700', fontSize: 13 },
   errorBox: { backgroundColor: '#7f1d1d', borderRadius: 12, padding: 12, marginBottom: 14 },
   errorText: { color: '#fecaca', fontSize: 13 },
 });
