@@ -77,42 +77,52 @@ function SummitTopoMap({ lat, lon, name, elevation }) {
   const xFrac = xFloat - xTile;
   const yFrac = yFloat - yTile;
 
-  const pinLeftPct = ((1 + xFrac) / 3) * 100;
-  const pinTopPct = yFrac * 100;
-  const tiles = [xTile - 1, xTile, xTile + 1];
+  const offsetX = -Math.round((1 + xFrac) * 256);
+  const offsetY = -Math.round((1 + yFrac) * 256);
+  const rows = [yTile - 1, yTile, yTile + 1];
+  const cols = [xTile - 1, xTile, xTile + 1];
 
   const openFullMap = () => {
     Linking.openURL(`https://opentopomap.org/#map=13/${lat.toFixed(4)}/${lon.toFixed(4)}`);
   };
 
   return (
-    <TouchableOpacity activeOpacity={0.85} onPress={openFullMap} style={styles.mapCard}>
+    <TouchableOpacity activeOpacity={0.88} onPress={openFullMap} style={styles.mapCard}>
       <View style={styles.mapFrame}>
-        <View style={styles.mapTileRow}>
-          {tiles.map((tx) => (
-            <Image
-              key={tx}
-              source={{ uri: `https://a.tile.opentopomap.org/${zoom}/${tx}/${yTile}.png` }}
-              style={styles.mapTile}
-              resizeMode="cover"
-            />
+        <View
+          style={{
+            position: 'absolute',
+            left: '50%',
+            top: '50%',
+            width: 768,
+            height: 768,
+            marginLeft: offsetX,
+            marginTop: offsetY,
+          }}
+        >
+          {rows.map((ty) => (
+            <View key={ty} style={{ flexDirection: 'row', width: 768, height: 256 }}>
+              {cols.map((tx) => (
+                <Image
+                  key={`${tx}_${ty}`}
+                  source={{ uri: `https://a.tile.opentopomap.org/${zoom}/${tx}/${ty}.png` }}
+                  style={{ width: 256, height: 256 }}
+                />
+              ))}
+            </View>
           ))}
         </View>
-        <View
-          style={[
-            styles.mapPinWrap,
-            { left: `${pinLeftPct}%`, top: `${pinTopPct}%` },
-          ]}
-        >
+
+        <View style={styles.mapPinWrap}>
           <View style={styles.mapPinDot} />
         </View>
         <View style={styles.mapBadge}>
           <Text style={styles.mapBadgeText}>
-            {name} • {elevation} m
+            ⛰ {name} • {elevation} m n.p.m.
           </Text>
         </View>
         <View style={styles.mapAttrib}>
-          <Text style={styles.mapAttribText}>© OpenTopoMap • Kliknij, aby powiększyć</Text>
+          <Text style={styles.mapAttribText}>© OpenTopoMap • Kliknij, aby otworzyć pełną mapę</Text>
         </View>
       </View>
     </TouchableOpacity>
@@ -689,7 +699,7 @@ export default function App() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#0f172a', paddingTop: Platform.OS === 'android' ? StatusBar.currentHeight : 0 },
-  scroll: { padding: 18, paddingBottom: 40 },
+  scroll: { padding: 18, paddingBottom: 40, width: '100%', maxWidth: 560, alignSelf: 'center' },
   topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 },
   header: { color: '#f8fafc', fontSize: 22, fontWeight: '700' },
   unitToggle: { flexDirection: 'row', backgroundColor: '#1e293b', borderRadius: 10, padding: 3 },
@@ -769,11 +779,11 @@ const styles = StyleSheet.create({
   hourRain: { color: '#38bdf8', fontSize: 11, marginTop: 4 },
   disclaimer: { color: '#64748b', fontSize: 11, textAlign: 'center', marginTop: 6, lineHeight: 16 },
   mapCard: { marginBottom: 14, borderRadius: 16, overflow: 'hidden', borderWidth: 1, borderColor: '#334155' },
-  mapFrame: { width: '100%', aspectRatio: 2.6, backgroundColor: '#1e293b', position: 'relative' },
+  mapFrame: { width: '100%', height: 210, backgroundColor: '#1e293b', position: 'relative', overflow: 'hidden' },
   mapTileRow: { flexDirection: 'row', width: '100%', height: '100%' },
   mapTile: { flex: 1, height: '100%' },
-  mapPinWrap: { position: 'absolute', marginLeft: -8, marginTop: -8 },
-  mapPinDot: { width: 16, height: 16, borderRadius: 8, backgroundColor: '#ef4444', borderWidth: 3, borderColor: '#ffffff' },
+  mapPinWrap: { position: 'absolute', left: '50%', top: '50%', marginLeft: -9, marginTop: -9 },
+  mapPinDot: { width: 18, height: 18, borderRadius: 9, backgroundColor: '#ef4444', borderWidth: 3, borderColor: '#ffffff' },
   mapBadge: { position: 'absolute', top: 8, left: 8, backgroundColor: 'rgba(15, 23, 42, 0.82)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
   mapBadgeText: { color: '#f8fafc', fontSize: 11, fontWeight: '700' },
   mapAttrib: { position: 'absolute', bottom: 6, right: 8, backgroundColor: 'rgba(15, 23, 42, 0.72)', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
