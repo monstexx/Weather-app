@@ -1,5 +1,5 @@
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.data_fetcher import fetch_multimodel_forecast
@@ -10,7 +10,7 @@ from app.ml_engine import (
     train_era5_models,
 )
 
-app = FastAPI(title="Weather ML Consensus API", version="0.4.0")
+app = FastAPI(title="Weather ML Consensus API", version="0.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -27,23 +27,21 @@ def health():
 
 @app.post("/api/retrain")
 def retrain(
+    background_tasks: BackgroundTasks,
     lat: float = Query(40.9995),
     lon: float = Query(-75.1813),
-    years_back: int = Query(2, ge=1, le=5),
+    years_back: int = Query(1, ge=1, le=2),
 ):
-    try:
-        metrics = train_era5_models(lat=lat, lon=lon, years_back=years_back)
-        return {
-            "status": "trained",
-            "model_location_key": location_key(lat, lon),
-            "metrics": metrics,
-        }
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+    background_tasks.add_task(train_era5_models, lat, lon, years_back)
+    return {
+        "status": "training_started",
+        "model_location_key": location_key(lat, lon),
+    }
 
 
 @app.get("/api/forecast")
 def get_forecast(
+    background_tasks: BackgroundTasks,
     lat: float = Query(40.9995),
     lon: float = Query(-75.1813),
     city: str = Query("East Stroudsburg"),
@@ -51,7 +49,8 @@ def get_forecast(
     try:
         was_cached = models_exist(lat=lat, lon=lon)
         if not was_cached:
-            train_era5_models(lat=lat, lon=lon, years_back=2)
+            # Trenuj w tle, żeby telefon dostał odpowiedź natychmiast!
+            background_tasks.add_task(train_era5_models, lat, lon, 1)
 
         predictions = predict_multi_horizon(lat=lat, lon=lon)
         fc_df = fetch_multimodel_forecast(lat=lat, lon=lon, forecast_days=3)
