@@ -18,6 +18,12 @@ CORE_FEATURES = [
     "shortwave_radiation",
 ]
 
+ALERT_FEATURES = [
+    "wind_gusts_10m",
+    "cape",
+    "weather_code",
+]
+
 NWP_MODELS = [
     "best_match",
     "gfs_seamless",
@@ -27,7 +33,7 @@ NWP_MODELS = [
 ]
 
 
-def fetch_era5_history(lat: float, lon: float, years_back: int = 2) -> pd.DataFrame:
+def fetch_era5_history(lat: float, lon: float, years_back: int = 1) -> pd.DataFrame:
     end_date = date.today() - timedelta(days=5)
     start_date = end_date - timedelta(days=365 * years_back)
 
@@ -55,7 +61,7 @@ def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) ->
     params = {
         "latitude": lat,
         "longitude": lon,
-        "hourly": ",".join(CORE_FEATURES),
+        "hourly": ",".join(CORE_FEATURES + ALERT_FEATURES),
         "models": ",".join(NWP_MODELS),
         "past_days": 1,
         "forecast_days": forecast_days,
@@ -81,11 +87,20 @@ def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) ->
         consensus[feature] = raw_df[model_cols].median(axis=1)
         consensus[f"{feature}_std"] = raw_df[model_cols].std(axis=1).fillna(0.0)
 
-    return consensus.dropna()
+    # Dla czynników ryzyka bierzemy maksimum z modeli, żeby nie przegapić ostrzeżenia
+    for feature in ALERT_FEATURES:
+        model_cols = [
+            f"{feature}_{m}" for m in NWP_MODELS if f"{feature}_{m}" in raw_df.columns
+        ]
+        if model_cols:
+            consensus[feature] = raw_df[model_cols].max(axis=1).fillna(0.0)
+        else:
+            consensus[feature] = 0.0
+
+    return consensus.dropna(subset=CORE_FEATURES)
 
 
 def fetch_ensemble_percentiles(lat: float, lon: float, forecast_days: int = 4) -> pd.DataFrame:
-    """Pobiera wiązki ECMWF + GEFS (~80 symulacji) i liczy percentyle P10/P50/P90."""
     params = {
         "latitude": lat,
         "longitude": lon,
