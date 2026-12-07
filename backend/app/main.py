@@ -91,3 +91,9 @@ def get_forecast(
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+from pathlib import Path
+from fastapi.staticfiles import StaticFiles
+
+if Path("static").exists():
+    app.mount("/", StaticFiles(directory="static", html=True), name="static")
