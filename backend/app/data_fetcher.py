@@ -18,7 +18,9 @@ CORE_FEATURES = [
     "shortwave_radiation",
 ]
 
-ALERT_FEATURES = [
+MOUNTAIN_FEATURES = [
+    "apparent_temperature",
+    "freezing_level_height",
     "wind_gusts_10m",
     "cape",
     "weather_code",
@@ -57,23 +59,31 @@ def fetch_era5_history(lat: float, lon: float, years_back: int = 1) -> pd.DataFr
     return df.set_index("time").dropna()
 
 
-def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) -> pd.DataFrame:
+def fetch_multimodel_forecast(
+    lat: float,
+    lon: float,
+    forecast_days: int = 4,
+    elevation: float | None = None,
+) -> tuple[pd.DataFrame, float]:
     params = {
         "latitude": lat,
         "longitude": lon,
-        "hourly": ",".join(CORE_FEATURES + ALERT_FEATURES),
+        "hourly": ",".join(CORE_FEATURES + MOUNTAIN_FEATURES),
         "models": ",".join(NWP_MODELS),
         "past_days": 1,
         "forecast_days": forecast_days,
         "timezone": "UTC",
     }
+    if elevation is not None:
+        params["elevation"] = round(elevation)
 
     with httpx.Client(timeout=30.0) as client:
         resp = client.get(FORECAST_URL, params=params)
         resp.raise_for_status()
-        data = resp.json()["hourly"]
+        payload = resp.json()
 
-    raw_df = pd.DataFrame(data)
+    resolved_elev = float(payload.get("elevation", elevation or 0.0))
+    raw_df = pd.DataFrame(payload["hourly"])
     raw_df["time"] = pd.to_datetime(raw_df["time"], utc=True)
     raw_df = raw_df.set_index("time")
 
@@ -87,8 +97,18 @@ def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) ->
         consensus[feature] = raw_df[model_cols].median(axis=1)
         consensus[f"{feature}_std"] = raw_df[model_cols].std(axis=1).fillna(0.0)
 
-    # Dla czynników ryzyka bierzemy maksimum z modeli, żeby nie przegapić ostrzeżenia
-    for feature in ALERT_FEATURES:
+    # Mediana dla odczuwalnej i izotermy 0°C
+    for feature in ("apparent_temperature", "freezing_level_height"):
+        model_cols = [
+            f"{feature}_{m}" for m in NWP_MODELS if f"{feature}_{m}" in raw_df.columns
+        ]
+        if model_cols:
+            consensus[feature] = raw_df[model_cols].median(axis=1).fillna(0.0)
+        else:
+            consensus[feature] = 0.0
+
+    # Maksimum dla czynników zagrożeń na grani
+    for feature in ("wind_gusts_10m", "cape", "weather_code"):
         model_cols = [
             f"{feature}_{m}" for m in NWP_MODELS if f"{feature}_{m}" in raw_df.columns
         ]
@@ -97,10 +117,15 @@ def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) ->
         else:
             consensus[feature] = 0.0
 
-    return consensus.dropna(subset=CORE_FEATURES)
+    return consensus.dropna(subset=CORE_FEATURES), resolved_elev
 
 
-def fetch_ensemble_percentiles(lat: float, lon: float, forecast_days: int = 4) -> pd.DataFrame:
+def fetch_ensemble_percentiles(
+    lat: float,
+    lon: float,
+    forecast_days: int = 4,
+    elevation: float | None = None,
+) -> pd.DataFrame:
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -109,6 +134,8 @@ def fetch_ensemble_percentiles(lat: float, lon: float, forecast_days: int = 4) -
         "forecast_days": forecast_days,
         "timezone": "UTC",
     }
+    if elevation is not None:
+        params["elevation"] = round(elevation)
 
     with httpx.Client(timeout=30.0) as client:
         resp = client.get(ENSEMBLE_URL, params=params)

@@ -138,16 +138,16 @@ def _fallback_factors(row: pd.Series) -> list[dict]:
     ]
 
 
-def predict_multi_horizon(lat: float, lon: float) -> dict:
+def predict_multi_horizon(lat: float, lon: float, elevation: float | None = None) -> dict:
     """Zwraca natychmiast prognozy +6h/+24h/+48h (z ML jeśli gotowy, lub z NWP+Ensemble)."""
     has_ml = models_exist(lat, lon)
     model_dir = location_dir(lat, lon)
 
-    fc_raw = fetch_multimodel_forecast(lat, lon, forecast_days=4)
+    fc_raw, _ = fetch_multimodel_forecast(lat, lon, forecast_days=4, elevation=elevation)
     fc_feat = build_physical_features(fc_raw)
 
     try:
-        ens_df = fetch_ensemble_percentiles(lat, lon, forecast_days=4)
+        ens_df = fetch_ensemble_percentiles(lat, lon, forecast_days=4, elevation=elevation)
     except Exception:
         ens_df = None
 
