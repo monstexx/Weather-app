@@ -1,0 +1,117 @@
+from datetime import date, timedelta
+import httpx
+import pandas as pd
+
+ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+ENSEMBLE_URL = "https://ensemble-api.open-meteo.com/v1/ensemble"
+
+CORE_FEATURES = [
+    "temperature_2m",
+    "relative_humidity_2m",
+    "dew_point_2m",
+    "surface_pressure",
+    "precipitation",
+    "cloud_cover",
+    "wind_speed_10m",
+    "wind_direction_10m",
+    "shortwave_radiation",
+]
+
+NWP_MODELS = [
+    "best_match",
+    "gfs_seamless",
+    "gem_seamless",
+    "ecmwf_ifs025",
+    "icon_seamless",
+]
+
+
+def fetch_era5_history(lat: float, lon: float, years_back: int = 2) -> pd.DataFrame:
+    end_date = date.today() - timedelta(days=5)
+    start_date = end_date - timedelta(days=365 * years_back)
+
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "start_date": start_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "hourly": ",".join(CORE_FEATURES),
+        "models": "era5",
+        "timezone": "UTC",
+    }
+
+    with httpx.Client(timeout=60.0) as client:
+        resp = client.get(ARCHIVE_URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()["hourly"]
+
+    df = pd.DataFrame(data)
+    df["time"] = pd.to_datetime(df["time"], utc=True)
+    return df.set_index("time").dropna()
+
+
+def fetch_multimodel_forecast(lat: float, lon: float, forecast_days: int = 4) -> pd.DataFrame:
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": ",".join(CORE_FEATURES),
+        "models": ",".join(NWP_MODELS),
+        "past_days": 1,
+        "forecast_days": forecast_days,
+        "timezone": "UTC",
+    }
+
+    with httpx.Client(timeout=30.0) as client:
+        resp = client.get(FORECAST_URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()["hourly"]
+
+    raw_df = pd.DataFrame(data)
+    raw_df["time"] = pd.to_datetime(raw_df["time"], utc=True)
+    raw_df = raw_df.set_index("time")
+
+    consensus = pd.DataFrame(index=raw_df.index)
+    for feature in CORE_FEATURES:
+        model_cols = [
+            f"{feature}_{m}" for m in NWP_MODELS if f"{feature}_{m}" in raw_df.columns
+        ]
+        if not model_cols:
+            continue
+        consensus[feature] = raw_df[model_cols].median(axis=1)
+        consensus[f"{feature}_std"] = raw_df[model_cols].std(axis=1).fillna(0.0)
+
+    return consensus.dropna()
+
+
+def fetch_ensemble_percentiles(lat: float, lon: float, forecast_days: int = 4) -> pd.DataFrame:
+    """Pobiera wiązki ECMWF + GEFS (~80 symulacji) i liczy percentyle P10/P50/P90."""
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": "temperature_2m,precipitation",
+        "models": "ecmwf_ifs025,gfs_seamless",
+        "forecast_days": forecast_days,
+        "timezone": "UTC",
+    }
+
+    with httpx.Client(timeout=30.0) as client:
+        resp = client.get(ENSEMBLE_URL, params=params)
+        resp.raise_for_status()
+        data = resp.json()["hourly"]
+
+    raw_df = pd.DataFrame(data)
+    raw_df["time"] = pd.to_datetime(raw_df["time"], utc=True)
+    raw_df = raw_df.set_index("time")
+
+    temp_cols = [c for c in raw_df.columns if c.startswith("temperature_2m")]
+    precip_cols = [c for c in raw_df.columns if c.startswith("precipitation")]
+
+    ens = pd.DataFrame(index=raw_df.index)
+    ens["temp_p10"] = raw_df[temp_cols].quantile(0.10, axis=1)
+    ens["temp_p50"] = raw_df[temp_cols].quantile(0.50, axis=1)
+    ens["temp_p90"] = raw_df[temp_cols].quantile(0.90, axis=1)
+    ens["ens_rain_prob"] = (raw_df[precip_cols] > 0.1).mean(axis=1) * 100.0
+    ens["member_count"] = len(temp_cols)
+
+    return ens.dropna()
